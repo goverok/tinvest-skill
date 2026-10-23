@@ -147,6 +147,25 @@ def _load_indices(bd: Path, refresh: bool, stale_before: str) -> Dict[str, List[
     return out
 
 
+def load_index(ix: str, d_from: date = HISTORY_FROM) -> List[Dict[str, Any]]:
+    """История индекса с кэшем data/index/<ix>.json; сеть недоступна -> кэш с предупреждением, нет кэша -> []."""
+    path = data_dir() / "index" / f"{ix}.json"
+    cached = read_json(path, []) or []
+    stale_before = (today() - timedelta(days=STALE_DAYS)).isoformat()
+    if not cached or cached[-1]["date"] < stale_before:
+        start = d_from if not cached else date.fromisoformat(cached[-1]["date"])
+        try:
+            cached = merge_rows(cached, fetch_index(ix, start))
+            if cached:
+                write_json(path, cached)
+        except requests.RequestException as e:
+            if cached:
+                _offline(f"Индекс {ix}", e, cached[-1]["date"])
+            else:
+                warn(f"Индекс {ix}: источник недоступен ({e}), кэша нет")
+    return [r for r in cached if r["date"] >= d_from.isoformat()]
+
+
 def _load_zcyc(bd: Path, refresh: bool, index_dates: Sequence[str]) -> Dict[float, Dict[float, float]]:
     zpath = bd / "zcyc.json"
     cached: Dict[str, Dict[str, float]] = read_json(zpath, {}) or {}

@@ -60,7 +60,7 @@ def main() -> int:
 
     ensure_data(args.sandbox, args.refresh, args.targets)
     from model import Store  # noqa: E402
-    import audit, events, perf, tax, deploy  # noqa: E402
+    import audit, events, income, perf, tax, deploy  # noqa: E402
 
     store = Store(data_dir(args.sandbox))
     acc_ids = [args.account] if args.account else store.account_ids()
@@ -76,6 +76,8 @@ def main() -> int:
             t, _ = audit.build(store, acc_id)
             parts.append(t)
             t, _ = perf.build(store, acc_id)
+            parts.append(t)
+            t, _ = income.build(store, acc_id, income.load_indices())
             parts.append(t)
             t, _ = events.build(store, acc_id, args.days)
             parts.append(t)

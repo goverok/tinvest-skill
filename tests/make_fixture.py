@@ -35,6 +35,7 @@ OFZ = "ofz-uid-26238"
 CORP = "corp-uid-0001"
 LQDT = "lqdt-uid-0001"
 USD = "usd-uid-0001"
+TMOS = "tmos-uid"
 
 
 def instruments():
@@ -47,6 +48,8 @@ def instruments():
                "currency": "rub", "lot": 1, "sector": "financial", "countryOfRisk": "RU", "assetUid": "asset-corp", "exchange": "MOEX"},
         LQDT: {"uid": LQDT, "figi": "BBG00ZZZ0003", "ticker": "LQDT", "classCode": "TQTF", "name": "Ликвидность", "instrumentType": "etf",
                "currency": "rub", "lot": 1, "sector": "", "countryOfRisk": "RU", "assetUid": "asset-lqdt", "exchange": "MOEX"},
+        TMOS: {"uid": TMOS, "figi": "BBG00ZZZ0004", "ticker": "TMOS@", "classCode": "TQTF", "name": "Тинькофф Индекс МосБиржи", "instrumentType": "etf",
+               "currency": "rub", "lot": 1, "sector": "", "countryOfRisk": "RU", "assetUid": "asset-tmos", "exchange": "MOEX"},
         USD: {"uid": USD, "figi": "BBG0013HGFT4", "ticker": "USD000UTSTOM", "classCode": "CETS", "name": "Доллар США", "instrumentType": "currency",
               "currency": "rub", "lot": 1000, "nominal": {"currency": "usd", "units": "1", "nano": 0}},
     }
@@ -66,7 +69,8 @@ def assets():
     return {"asset-sber": {"uid": "asset-sber", "name": "Сбербанк", "brands": [{"company": "Сбербанк"}]},
             "asset-ofz": {"uid": "asset-ofz", "name": "ОФЗ", "brands": [{"company": "Минфин России"}]},
             "asset-corp": {"uid": "asset-corp", "name": "Тест-Лизинг", "brands": [{"company": "Тест-Лизинг"}]},
-            "asset-lqdt": {"uid": "asset-lqdt", "name": "ВИМ Ликвидность", "brands": [{"company": "ВИМ Инвестиции"}]}}
+            "asset-lqdt": {"uid": "asset-lqdt", "name": "ВИМ Ликвидность", "brands": [{"company": "ВИМ Инвестиции"}]},
+            "asset-tmos": {"uid": "asset-tmos", "name": "Индекс МосБиржи", "brands": [{"company": "Т-Капитал"}]}}
 
 
 def portfolio(mode: str = "pct"):
@@ -81,10 +85,12 @@ def portfolio(mode: str = "pct"):
          "currentNkd": mv(4.1), "currentPrice": mv(corp_price), "instrumentUid": CORP, "quantityLots": q(30)},
         {"figi": "BBG00ZZZ0003", "instrumentType": "etf", "quantity": q(1000), "averagePositionPrice": mv(1.5), "expectedYield": q(100),
          "currentNkd": mv(0), "currentPrice": mv(1.6), "instrumentUid": LQDT, "quantityLots": q(1000)},
+        {"figi": "BBG00ZZZ0004", "instrumentType": "etf", "quantity": q(1000), "averagePositionPrice": mv(6), "expectedYield": q(0),
+         "currentNkd": mv(0), "currentPrice": mv(6), "instrumentUid": TMOS, "quantityLots": q(1000)},
     ]
     shares = 100 * 300
     bonds_v = 50 * (555 + 20.3) + 30 * (982 + 4.1)
-    etf = 1000 * 1.6
+    etf = 1000 * 1.6 + 1000 * 6
     cash = 5000
     return {"totalAmountShares": mv(shares), "totalAmountBonds": mv(bonds_v), "totalAmountEtf": mv(etf), "totalAmountCurrencies": mv(cash),
             "totalAmountFutures": mv(0), "expectedYield": q(5.2), "positions": positions, "totalAmountPortfolio": mv(shares + bonds_v + etf + cash)}
@@ -186,7 +192,7 @@ def main(root: Path):
         write_json(dd / acc / "bond_coupons.json", coupons())
         write_json(dd / acc / "bond_events.json", bond_events())
         write_json(dd / acc / "dividends.json", dividends())
-    write_json(dd / "last_prices.json", {SBER: 300.0, OFZ: 55.5, CORP: 98.2, LQDT: 1.6, USD: 84.0})
+    write_json(dd / "last_prices.json", {SBER: 300.0, OFZ: 55.5, CORP: 98.2, LQDT: 1.6, TMOS: 6.0, USD: 84.0})
     write_json(dd / "fx.json", {"rub": 1.0, "usd": 84.0})
     write_json(dd / "benchmarks" / "LQDT.json", {"instrument": instruments()[LQDT], "candles": candles(date(2022, 1, 3), 0.15, 1.0)})
     write_json(dd / "benchmarks" / "SBMX.json", {"instrument": {"ticker": "SBMX", "name": "Индекс Мосбиржи", "uid": "sbmx"},

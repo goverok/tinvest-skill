@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Проверка математики и отчётов на синтетических данных. Запуск: python tests/test_calc.py"""
 import os
+import shutil
 import sys
 import tempfile
 from datetime import date
@@ -1413,6 +1414,54 @@ def test_bond_advisor():
     print("bond_advisor ok")
 
 
+def test_income():
+    import income, moex_iss as mi
+    t0 = date(2026, 10, 14)
+    ops = [{"date": "2026-04-01T10:00:00Z", "type": "OPERATION_TYPE_COUPON", "state": "OPERATION_STATE_EXECUTED", "payment": {"currency": "rub", "units": "396", "nano": 400000000}},
+           {"date": "2026-06-27T10:00:00Z", "type": "OPERATION_TYPE_DIVIDEND", "state": "OPERATION_STATE_EXECUTED", "payment": {"currency": "rub", "units": "1269", "nano": 0}},
+           {"date": "2026-06-27T10:00:00Z", "type": "OPERATION_TYPE_DIVIDEND_TAX", "state": "OPERATION_STATE_EXECUTED", "payment": {"currency": "rub", "units": "-165", "nano": 0}},
+           {"date": "2025-01-01T10:00:00Z", "type": "OPERATION_TYPE_COUPON", "state": "OPERATION_STATE_EXECUTED", "payment": {"currency": "rub", "units": "999", "nano": 0}},
+           {"date": "2026-07-01T10:00:00Z", "type": "OPERATION_TYPE_BUY", "state": "OPERATION_STATE_EXECUTED", "payment": {"currency": "rub", "units": "-5000", "nano": 0}}]
+    r = income.received(ops, t0)
+    assert close(r["coupons"], 396.4) and close(r["dividends"], 1269) and close(r["dividend_tax"], 165), r
+    assert income.received([], t0) == {"coupons": 0.0, "dividends": 0.0, "dividend_tax": 0.0}
+    tr = [{"date": "2025-10-14", "close": 1000.0}, {"date": "2026-10-14", "close": 1200.0}]
+    px = [{"date": "2025-10-14", "close": 1000.0}, {"date": "2026-10-14", "close": 1100.0}]
+    assert close(income.index_div_yield(tr, px, t0), 1.2 / 1.1 - 1, 1e-9)
+    assert income.index_div_yield(tr[1:], px, t0) is None
+    funds, missing = income.lookthrough([{"ticker": "TMOS@", "value_rub": 100000.0}, {"ticker": "SBER", "value_rub": 5.0}], {"TMOS@": 0.08})
+    assert close(funds, 8000.0) and missing == []
+    funds, missing = income.lookthrough([{"ticker": "TMOS@", "value_rub": 100000.0}], {"TMOS@": None})
+    assert funds == 0.0 and missing == ["TMOS@"]
+    # на фикстуре: блок строится, в брифе одна строка; без индексов — пометка
+    import make_fixture, common, model
+    tmp = Path(tempfile.mkdtemp(prefix="tinvest-income-")); make_fixture.main(tmp)
+    old = os.environ.get("TINVEST_HOME"); os.environ["TINVEST_HOME"] = str(tmp)
+    saved_today = common.today; common.today = lambda: t0
+    for m in (income, model):
+        m.today = common.today
+    try:
+        store = model.Store(tmp / "data")
+        text, data = income.build(store, "acc1", {"MCFTR": [], "IMOEX": []})
+        assert "### Доход портфеля" in text and data["funds_missing"] == ["TMOS@"] and data["received"]["coupons"] >= 0
+        assert "нет данных индексов" in income.brief_line(data)
+        text, data = income.build(store, "acc1", {"MCFTR": tr, "IMOEX": px})
+        assert data["funds"] > 0 and "Доход за 12 мес" in income.brief_line(data)
+        # load_index: сеть недоступна и кэша нет -> [] без исключения
+        saved = mi.fetch_index
+        mi.fetch_index = lambda *a, **k: (_ for _ in ()).throw(__import__("requests").ConnectionError("нет сети"))
+        try:
+            assert mi.load_index("MCFTR") == []
+        finally:
+            mi.fetch_index = saved
+    finally:
+        common.today = saved_today
+        if old is None: os.environ.pop("TINVEST_HOME", None)
+        else: os.environ["TINVEST_HOME"] = old
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("income ok")
+
+
 if __name__ == "__main__":
     test_xirr()
     test_ytm_duration()
@@ -1432,4 +1481,5 @@ if __name__ == "__main__":
     test_bond_rules()
     test_bond_research()
     test_bond_advisor()
+    test_income()
     print("ALL OK")
