@@ -27,26 +27,26 @@ def received(ops: List[Dict[str, Any]], t0: date, days: int = 365) -> Dict[str, 
         if cur != "rub":
             warn(f"Доход в валюте {cur} ({key}) пропущен: учитываются только рубли")
             continue
-        out[key] += abs(money(o.get("payment"))) if key == "dividend_tax" else money(o.get("payment"))
+        out[key] += -money(o.get("payment")) if key == "dividend_tax" else money(o.get("payment"))
     return out
 
 
-def _on(rows: List[Dict[str, Any]], d: date) -> Optional[float]:
-    best = None
-    for r in rows:
-        if r["date"] <= d.isoformat():
-            best = r["close"]
-        else:
-            break
-    return best
+def _ratio_on(tr_rows: List[Dict[str, Any]], px_rows: List[Dict[str, Any]], d: date) -> Optional[float]:
+    """TR/PX на последнюю дату ≤ d, присутствующую в обоих рядах."""
+    px = {r["date"]: r["close"] for r in px_rows}
+    for r in sorted(tr_rows, key=lambda r: r["date"], reverse=True):
+        if r["date"] <= d.isoformat() and r["date"] in px and r["close"] and px[r["date"]]:
+            return r["close"] / px[r["date"]]
+    return None
 
 
 def index_div_yield(tr_rows: List[Dict[str, Any]], px_rows: List[Dict[str, Any]], t0: date, days: int = 365) -> Optional[float]:
     """Дивидендная доходность индекса за окно: (TR/PX на t0) / (TR/PX на t0 - days) - 1."""
-    pts = [_on(tr_rows, t0), _on(px_rows, t0), _on(tr_rows, t0 - timedelta(days=days)), _on(px_rows, t0 - timedelta(days=days))]
-    if any(not p for p in pts):
+    a = _ratio_on(tr_rows, px_rows, t0)
+    b = _ratio_on(tr_rows, px_rows, t0 - timedelta(days=days))
+    if a is None or b is None:
         return None
-    return (pts[0] / pts[1]) / (pts[2] / pts[3]) - 1
+    return a / b - 1
 
 
 def lookthrough(positions: List[Dict[str, Any]], dy_by_ticker: Dict[str, Optional[float]]) -> Tuple[float, List[str]]:
@@ -90,13 +90,12 @@ def build(store: Store, acc_id: str, indices: Dict[str, List[Dict[str, Any]]]) -
            "_Внутри фондов — по текущей стоимости позиции (средней за год в данных нет) и дивдоходности индекса MCFTR/IMOEX; ожидаемые купоны — по календарю выплат на 365 дн., дивиденды — как получено за год._"]
     if missing:
         out.append(f"⚠ Нет данных индексов для: {', '.join(missing)} — доход внутри этих фондов не учтён.")
-    data = {"received": rec, "funds": funds, "funds_missing": missing, "expected": exp}
+    data = {"received": rec, "funds": funds, "funds_missing": missing, "expected": exp, "total_12m": total_rec + funds}
     return "\n\n".join(out), data
 
 
 def brief_line(data: Dict[str, Any]) -> str:
     rec = data["received"]
-    total = rec["coupons"] + rec["dividends"] - rec["dividend_tax"]
     exp = data["expected"]["total"] - rec["dividend_tax"]
-    funds = "внутри фондов: нет данных индексов" if data["funds_missing"] else f"внутри фондов {fmt_money(data['funds'])}"
-    return f"Доход за 12 мес: {fmt_money(total)} ({funds}), ожидается {fmt_money(exp)}"
+    funds = "внутри фондов: нет данных индексов" if data["funds_missing"] else f"из них внутри фондов {fmt_money(data['funds'])}"
+    return f"Доход за 12 мес: {fmt_money(data['total_12m'])} ({funds}), ожидается {fmt_money(exp)}"

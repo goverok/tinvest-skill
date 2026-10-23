@@ -1416,6 +1416,7 @@ def test_bond_advisor():
 
 def test_income():
     import income, moex_iss as mi
+    from datetime import timedelta
     t0 = date(2026, 10, 14)
     ops = [{"date": "2026-04-01T10:00:00Z", "type": "OPERATION_TYPE_COUPON", "state": "OPERATION_STATE_EXECUTED", "payment": {"currency": "rub", "units": "396", "nano": 400000000}},
            {"date": "2026-06-27T10:00:00Z", "type": "OPERATION_TYPE_DIVIDEND", "state": "OPERATION_STATE_EXECUTED", "payment": {"currency": "rub", "units": "1269", "nano": 0}},
@@ -1433,6 +1434,21 @@ def test_income():
     assert close(funds, 8000.0) and missing == []
     funds, missing = income.lookthrough([{"ticker": "TMOS@", "value_rub": 100000.0}], {"TMOS@": None})
     assert funds == 0.0 and missing == ["TMOS@"]
+    assert income.lookthrough([], {}) == (0.0, [])
+    # возврат налога (+50 после -165) нетто даёт 115
+    r2 = income.received(ops + [{"date": "2026-07-02T10:00:00Z", "type": "OPERATION_TYPE_DIVIDEND_TAX", "state": "OPERATION_STATE_EXECUTED",
+                                 "payment": {"currency": "rub", "units": "50", "nano": 0}}], t0)
+    assert close(r2["dividend_tax"], 115), r2
+    # TR имеет более позднюю дату, которой нет у PX: берётся общая дата
+    tr_x = tr + [{"date": "2026-10-15", "close": 5000.0}]
+    assert close(income.index_div_yield(tr_x, px, t0 + timedelta(days=1)), 1.2 / 1.1 - 1, 1e-9)
+    assert close(income.index_div_yield(tr_x, px, date(2026, 10, 20)), 1.2 / 1.1 - 1, 1e-9)
+    # brief_line: N включает фонды; без фондов и без пропусков - обычная форма
+    d0 = {"received": {"coupons": 100.0, "dividends": 1000.0, "dividend_tax": 130.0}, "funds": 0.0, "funds_missing": [],
+          "expected": {"total": 2000.0}, "total_12m": 970.0}
+    assert income.brief_line(d0) == "Доход за 12 мес: 970 ₽ (из них внутри фондов 0 ₽), ожидается 1 870 ₽", income.brief_line(d0)
+    d1 = dict(d0, funds_missing=["TMOS@"])
+    assert income.brief_line(d1) == "Доход за 12 мес: 970 ₽ (внутри фондов: нет данных индексов), ожидается 1 870 ₽"
     # на фикстуре: блок строится, в брифе одна строка; без индексов — пометка
     import make_fixture, common, model
     tmp = Path(tempfile.mkdtemp(prefix="tinvest-income-")); make_fixture.main(tmp)
@@ -1446,12 +1462,25 @@ def test_income():
         assert "### Доход портфеля" in text and data["funds_missing"] == ["TMOS@"] and data["received"]["coupons"] >= 0
         assert "нет данных индексов" in income.brief_line(data)
         text, data = income.build(store, "acc1", {"MCFTR": tr, "IMOEX": px})
-        assert data["funds"] > 0 and "Доход за 12 мес" in income.brief_line(data)
+        exp_funds = 6000 * (1.2 / 1.1 - 1)
+        assert close(data["funds"], exp_funds, 1e-6) and close(data["total_12m"], sum(data["received"].values()) - 2 * data["received"]["dividend_tax"] + exp_funds, 1e-6)
+        line = income.brief_line(data)
+        assert line.startswith(f"Доход за 12 мес: {common.fmt_money(data['total_12m'])} (из них внутри фондов {common.fmt_money(exp_funds)}), ожидается "), line
         # load_index: сеть недоступна и кэша нет -> [] без исключения
         saved = mi.fetch_index
         mi.fetch_index = lambda *a, **k: (_ for _ in ()).throw(__import__("requests").ConnectionError("нет сети"))
         try:
             assert mi.load_index("MCFTR") == []
+            # сеть недоступна, кэш есть -> кэш и предупреждение
+            common.write_json(common.data_dir() / "index" / "CACHED.json", [{"date": "2020-01-03", "close": 1.0}])
+            warns = []
+            saved_warn = mi.warn
+            mi.warn = warns.append
+            try:
+                assert mi.load_index("CACHED") == [{"date": "2020-01-03", "close": 1.0}]
+            finally:
+                mi.warn = saved_warn
+            assert len(warns) == 1 and "CACHED" in warns[0], warns
         finally:
             mi.fetch_index = saved
     finally:

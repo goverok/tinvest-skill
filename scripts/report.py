@@ -63,6 +63,7 @@ def main() -> int:
     import audit, events, income, perf, tax, deploy  # noqa: E402
 
     store = Store(data_dir(args.sandbox))
+    income_indices = income.load_indices() if args.command in ("audit", "all") else {}
     acc_ids = [args.account] if args.account else store.account_ids()
     if not acc_ids:
         print("✗ Нет выгруженных счетов. Запусти: python scripts/fetch.py")
@@ -77,7 +78,7 @@ def main() -> int:
             parts.append(t)
             t, _ = perf.build(store, acc_id)
             parts.append(t)
-            t, _ = income.build(store, acc_id, income.load_indices())
+            t, _ = income.build(store, acc_id, income_indices)
             parts.append(t)
             t, _ = events.build(store, acc_id, args.days)
             parts.append(t)
