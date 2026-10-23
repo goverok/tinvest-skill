@@ -203,8 +203,10 @@ def main(root: Path):
                                                {"id": "acc2", "name": "Брокерский", "first_operation": "2023-01-10"}]})
     (root / "targets.yaml").write_text(
         "cash_reserve: 1000\ngroups:\n  - name: Акции РФ\n    weight: 50\n    items:\n      - {ticker: SBER, weight: 100}\n"
-        "  - name: Облигации\n    weight: 40\n    items:\n      - {ticker: SU26238RMFS4, weight: 70}\n      - {ticker: RU000A10TEST, weight: 30}\n"
-        "  - name: Денежный рынок\n    weight: 10\n    items:\n      - {ticker: LQDT, weight: 100}\n", encoding="utf-8")
+        "  - name: Облигации\n    weight: 40\n    items:\n      - {ticker: RU000A10TEST, weight: 100}\n"
+        "  - name: Ставка на ОФЗ\n    role: bet\n    weight: 0\n    items:\n      - {ticker: SU26238RMFS4, weight: 0}\n"
+        "  - name: Денежный рынок\n    weight: 10\n    items:\n      - {ticker: LQDT, weight: 100}\n"
+        "sell_plan:\n  - {ticker: SBER, month: \"2026-10\", share: 0.5}\n  - {ticker: LQDT, month: \"2026-09\"}\n  - {ticker: NOPE, month: \"2026-10\"}\n", encoding="utf-8")
     print(f"fixture: {root}")
 
 

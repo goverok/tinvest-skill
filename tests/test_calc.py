@@ -1491,6 +1491,47 @@ def test_income():
     print("income ok")
 
 
+def test_deploy_bet():
+    import deploy
+    assert deploy.exit_step(0.14) == (0, None) and deploy.exit_step(0.12) == (1, 1 / 3)
+    assert deploy.exit_step(0.115) == (1, 1 / 3) and deploy.exit_step(0.11) == (2, 1 / 2) and deploy.exit_step(0.09) == (3, 1.0)
+    assert deploy.exit_step(None) == (0, None)
+    bonds = [{"ticker": "A", "qty": 100, "price_rub": 500.0, "value_rub": 50000.0, "duration_mod": 7.0, "maturity": date(2041, 1, 1)},
+             {"ticker": "B", "qty": 100, "price_rub": 600.0, "value_rub": 60000.0, "duration_mod": 5.0, "maturity": date(2036, 1, 1)},
+             {"ticker": "M", "qty": 20, "price_rub": 1000.0, "value_rub": 20000.0, "duration_mod": 0.2, "maturity": date(2027, 2, 3)}]
+    deploy.today = lambda: date(2026, 10, 14)
+    lst = deploy.exit_list(bonds, 1 / 3)                     # цель 110000/3 ≈ 36667: A целиком 50000 > цели -> A частично 73 шт
+    assert [(x["ticker"], x["qty"]) for x in lst] == [("A", 73)], lst
+    lst = deploy.exit_list(bonds, 1.0)
+    assert [(x["ticker"], x["qty"]) for x in lst] == [("A", 100), ("B", 100)]   # M гасится в 12 мес — не продаётся
+    # фикстура: группа-ставка и план продаж
+    import make_fixture, common, model
+    tmp = Path(tempfile.mkdtemp(prefix="tinvest-deploy-")); make_fixture.main(tmp)
+    old = os.environ.get("TINVEST_HOME"); os.environ["TINVEST_HOME"] = str(tmp)
+    saved_today, saved_rate = common.today, deploy.current_key_rate
+    common.today = lambda: date(2026, 10, 14); model.today = deploy.today = common.today
+    deploy.current_key_rate = lambda t0: 0.12
+    try:
+        store = model.Store(tmp / "data")
+        cfg = deploy.load_targets(tmp / "targets.yaml")
+        assert [g["role"] for g in cfg["groups"]].count("bet") == 1 and cfg["sell_plan"][0]["share"] == 0.5 and cfg["sell_plan"][1]["share"] == 1.0
+        text, data = deploy.build(store, "acc1", 100000.0, tmp / "targets.yaml")
+        assert "### Ставка на ОФЗ" in text and "12.00%" in text and "шаг 1" in text and "SU26238RMFS4" in text
+        assert "### К продаже в этом месяце" in text and "SBER" in text and "просрочено" in text and "NOPE" not in text
+        assert "| SBER | 50% | 50 |" in text, text                                  # 100 шт. × 0.5, лот 10
+        assert not any(p["ticker"] == "SU26238RMFS4" for p in data["plan"])          # ставка не докупается
+        assert "Прочее" in text and data["spent"] > 0
+        deploy.current_key_rate = lambda t0: None
+        text, _ = deploy.build(store, "acc1", 100000.0, tmp / "targets.yaml")
+        assert "неизвестна" in text
+    finally:
+        common.today = saved_today; deploy.current_key_rate = saved_rate
+        if old is None: os.environ.pop("TINVEST_HOME", None)
+        else: os.environ["TINVEST_HOME"] = old
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("deploy bet ok")
+
+
 if __name__ == "__main__":
     test_xirr()
     test_ytm_duration()
@@ -1511,4 +1552,5 @@ if __name__ == "__main__":
     test_bond_research()
     test_bond_advisor()
     test_income()
+    test_deploy_bet()
     print("ALL OK")
