@@ -2,6 +2,7 @@
 import math
 import re
 from datetime import date, timedelta
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -24,7 +25,11 @@ def load_targets(path: Path) -> Dict[str, Any]:
         raise ValueError(f"В {path} нет groups")
     for g in groups:
         g["name"] = str(g.get("name") or "группа")
-        g["role"] = "bet" if str(g.get("role") or "").strip().lower() == "bet" else "core"
+        role = str(g.get("role") or "core").strip().lower()
+        if role not in ("bet", "core"):
+            warn(f"Группа {g['name']}: role {role!r} неизвестна (нужно bet или core), считаю core")
+            role = "core"
+        g["role"] = role
         g["weight"] = float(g.get("weight") or 0)
         g["items"] = [{"ticker": str(i.get("ticker", "")).strip().upper(), "weight": float(i.get("weight") or 0)} for i in (g.get("items") or [])]
     cfg["groups"] = groups
@@ -36,6 +41,8 @@ def load_targets(path: Path) -> Dict[str, Any]:
 def _parse_sell_plan(raw: Any) -> List[Dict[str, Any]]:
     plan: List[Dict[str, Any]] = []
     for e in raw or []:
+        if not isinstance(e, dict) or not str(e.get("ticker") or "").strip():
+            raise ValueError(f"sell_plan: запись {e!r} должна быть словарём с непустым ticker")
         month = str(e.get("month") or "").strip()
         if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
             raise ValueError(f"sell_plan: месяц {month!r} должен быть вида YYYY-MM")
@@ -70,7 +77,8 @@ def exit_step(rate: Optional[float], thresholds: List[float] = EXIT_THRESHOLDS) 
 
 
 def exit_list(bet_bonds: List[Dict[str, Any]], fraction: float) -> List[Dict[str, Any]]:
-    """Что продать, чтобы выйти из доли ставки: сверху по модифицированной дюрации; гасящиеся за MATURING_DAYS не берём."""
+    """Что продать, чтобы выйти из доли ставки: сверху по модифицированной дюрации; гасящиеся за MATURING_DAYS не берём.
+    Количества кратны лоту (bet_bonds[i]["lot"], по умолчанию 1), последняя бумага продаётся частично."""
     t0 = today()
     elig = [b for b in bet_bonds if not (b.get("maturity") and (b["maturity"] - t0).days <= MATURING_DAYS)]
     need = fraction * sum(b["value_rub"] for b in elig)
@@ -78,16 +86,29 @@ def exit_list(bet_bonds: List[Dict[str, Any]], fraction: float) -> List[Dict[str
     for b in sorted(elig, key=lambda x: -(x.get("duration_mod") or 0.0)):
         if need <= 1e-6:
             break
+        lot = int(b.get("lot") or 1)
+        whole = int(b["qty"]) // lot * lot
         if b["value_rub"] <= need + 1e-6:
-            qty = int(b["qty"])
+            qty = whole
         else:
-            qty = min(int(b["qty"]), int(math.floor(need / b["price_rub"]))) if b["price_rub"] > 0 else 0
+            qty = min(whole, int(math.floor(need / (b["price_rub"] * lot))) * lot) if b["price_rub"] > 0 else 0
         if qty <= 0:
             continue
         value = b["value_rub"] if qty == int(b["qty"]) else qty * b["price_rub"]
         out.append({"ticker": b["ticker"], "qty": qty, "value_rub": value})
         need -= value
     return out
+
+
+def _frac_label(f: float) -> str:
+    fr = Fraction(f).limit_denominator(12)
+    return "всё" if fr >= 1 else f"{fr.numerator}/{fr.denominator}"
+
+
+def _exit_table(lst: List[Dict[str, Any]]) -> str:
+    if not lst:
+        return "Продавать нечего — все бумаги ставки гасятся в течение года."
+    return md_table(["Тикер", "Шт.", "~Сумма"], [[x["ticker"], f"{x['qty']:g}", fmt_money(x["value_rub"])] for x in lst])
 
 
 def bet_block(store: Store, acc_id: str, cfg: Dict[str, Any], held: Dict[str, Dict[str, Any]], t0: date) -> str:
@@ -104,7 +125,7 @@ def bet_block(store: Store, acc_id: str, cfg: Dict[str, Any], held: Dict[str, Di
             price = instrument_price(store, it["ticker"], held)[0]
             a = bonds.analyze_bond(store, acc_id, p)
             ends = [d for d in (a["maturity"], a["call"]) if d]
-            items.append({"ticker": it["ticker"], "qty": p["qty"], "price_rub": price or 0.0, "value_rub": p["value_rub"] or 0.0,
+            items.append({"ticker": it["ticker"], "qty": p["qty"], "lot": p["lot"], "price_rub": price or 0.0, "value_rub": p["value_rub"] or 0.0,
                           "duration_mod": a["duration_mod"], "maturity": min(ends) if ends else None})
     out = ["### Ставка на ОФЗ", f"Стоимость {fmt_money(sum(b['value_rub'] for b in items))}: "
            + (", ".join(f"{b['ticker']} {b['qty']:g} шт" for b in items) or "бумаг нет") + "."]
@@ -114,10 +135,17 @@ def bet_block(store: Store, acc_id: str, cfg: Dict[str, Any], held: Dict[str, Di
     if k < len(EXIT_THRESHOLDS):
         out.append(f"Следующий порог выхода: {EXIT_THRESHOLDS[k] * 100:.0f}% (ставка должна опуститься до него или ниже).")
     if k and frac is not None:
-        out.append(f"Пройдено порогов: {k}; шаг {k}: продать долю {frac * 100:.0f}% ставки (бумаги со сроком погашения/оферты до {MATURING_DAYS} дн. не продаём).")
-        lst = exit_list(items, frac)
-        if lst:
-            out.append(md_table(["Тикер", "Шт.", "~Сумма"], [[x["ticker"], f"{x['qty']:g}", fmt_money(x["value_rub"])] for x in lst]))
+        out.append(f"Пройдено порогов: {k} (бумаги со сроком погашения/оферты до {MATURING_DAYS} дн. не продаём).")
+        remain = 1.0
+        for i in range(1, k + 1):
+            remain *= 1 - EXIT_FRACTIONS[i]
+        cumulative = 1 - remain
+        if k == 1:
+            out.append(f"шаг 1: продать {_frac_label(frac)}:\n" + _exit_table(exit_list(items, frac)))
+        else:
+            out.append(f"Если предыдущие шаги уже выполнены — шаг {k}: продать {_frac_label(frac)} остатка:\n" + _exit_table(exit_list(items, frac)))
+            out.append(f"Если ни один шаг ещё не выполнялся — всего к продаже {_frac_label(cumulative)}:\n" + _exit_table(exit_list(items, cumulative)))
+        out.append(f"Если шаг {k} уже выполнен — ничего не делать. Код состояние не хранит.")
     out.append("Код ничего не продаёт: решение и заявки — вручную.")
     return "\n".join(out)
 

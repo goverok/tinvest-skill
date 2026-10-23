@@ -1499,13 +1499,48 @@ def test_deploy_bet():
     bonds = [{"ticker": "A", "qty": 100, "price_rub": 500.0, "value_rub": 50000.0, "duration_mod": 7.0, "maturity": date(2041, 1, 1)},
              {"ticker": "B", "qty": 100, "price_rub": 600.0, "value_rub": 60000.0, "duration_mod": 5.0, "maturity": date(2036, 1, 1)},
              {"ticker": "M", "qty": 20, "price_rub": 1000.0, "value_rub": 20000.0, "duration_mod": 0.2, "maturity": date(2027, 2, 3)}]
+    import common, model
+    saved_dtoday, saved_mtoday = deploy.today, model.today
     deploy.today = lambda: date(2026, 10, 14)
-    lst = deploy.exit_list(bonds, 1 / 3)                     # цель 110000/3 ≈ 36667: A целиком 50000 > цели -> A частично 73 шт
+    lst = deploy.exit_list(bonds, 1 / 3)                    # цель 110000/3 ≈ 36667: A целиком 50000 > цели -> A частично 73 шт
     assert [(x["ticker"], x["qty"]) for x in lst] == [("A", 73)], lst
     lst = deploy.exit_list(bonds, 1.0)
     assert [(x["ticker"], x["qty"]) for x in lst] == [("A", 100), ("B", 100)]   # M гасится в 12 мес — не продаётся
     # фикстура: группа-ставка и план продаж
-    import make_fixture, common, model
+    # лот 10: количества кратны лоту; всё гасится в течение года -> пусто
+    lot_bonds = [dict(bonds[0], lot=10, qty=105, value_rub=52500.0)]
+    lst = deploy.exit_list(lot_bonds, 1 / 3)                 # цель 17500 -> 35 шт. -> 30 шт. (лот 10)
+    assert [(x["ticker"], x["qty"]) for x in lst] == [("A", 30)], lst
+    assert [x["qty"] for x in deploy.exit_list(lot_bonds, 1.0)] == [100]
+    assert deploy.exit_list([bonds[2]], 1.0) == []
+    # кумулятивная доля при k=2: 2/3 допустимой стоимости с точностью до цены одной бумаги
+    assert abs(sum(x["value_rub"] for x in deploy.exit_list(bonds, 2 / 3)) - 2 / 3 * 110000) <= 600.0
+    # sell_block напрямую: 105 шт., лот 10, доля 0.5 -> 50 шт.
+    held_x = {"X": {"qty": 105.0, "lot": 10, "value_rub": 10500.0}}
+    sb = deploy.sell_block({"sell_plan": [{"ticker": "X", "month": "2026-10", "share": 0.5}]}, held_x, date(2026, 10, 14))
+    assert "| X | 50% | 50 |" in sb and "просрочено" not in sb, sb
+    # load_targets: неизвестная роль -> core с предупреждением; кривой sell_plan -> ValueError
+    bad = Path(tempfile.mkdtemp(prefix="tinvest-targets-"))
+    try:
+        def load(txt):
+            (bad / "t.yaml").write_text(txt, encoding="utf-8")
+            return deploy.load_targets(bad / "t.yaml")
+        base = "groups:\n  - {name: G, weight: 1, role: %s, items: [{ticker: A, weight: 1}]}\n"
+        warned: list = []
+        saved_warn, deploy.warn = deploy.warn, warned.append
+        try:
+            assert load(base % "betting")["groups"][0]["role"] == "core" and len(warned) == 1
+        finally:
+            deploy.warn = saved_warn
+        for sp in ("sell_plan:\n  - just-a-string\n", "sell_plan:\n  - {month: \"2026-10\"}\n", "sell_plan:\n  - {ticker: A, month: \"2026-13\"}\n"):
+            try:
+                load(base % "core" + sp)
+                raise AssertionError("ожидали ValueError: " + sp)
+            except ValueError:
+                pass
+    finally:
+        shutil.rmtree(bad, ignore_errors=True)
+    import make_fixture
     tmp = Path(tempfile.mkdtemp(prefix="tinvest-deploy-")); make_fixture.main(tmp)
     old = os.environ.get("TINVEST_HOME"); os.environ["TINVEST_HOME"] = str(tmp)
     saved_today, saved_rate = common.today, deploy.current_key_rate
@@ -1520,12 +1555,28 @@ def test_deploy_bet():
         assert "### К продаже в этом месяце" in text and "SBER" in text and "просрочено" in text and "NOPE" not in text
         assert "| SBER | 50% | 50 |" in text, text                                  # 100 шт. × 0.5, лот 10
         assert not any(p["ticker"] == "SU26238RMFS4" for p in data["plan"])          # ставка не докупается
-        assert "Прочее" in text and data["spent"] > 0
+        assert "шаг 1: продать 1/3" in text and "Код состояние не хранит" in text
+        assert data["spent"] > 0
+        # «Прочее» не включает облигацию-ставку: считаем ожидаемую долю из позиций фикстуры
+        pos = store.valued_positions("acc1")
+        cash = sum(c[2] or 0 for c in store.cash("acc1"))
+        total = sum(p["value_rub"] or 0 for p in pos) + cash
+        in_groups = {"SBER", "RU000A10TEST", "SU26238RMFS4", "LQDT"}
+        exp = (sum(p["value_rub"] or 0 for p in pos if p["ticker"].upper() not in in_groups) + cash) / total * 100
+        wrong = (sum(p["value_rub"] or 0 for p in pos if p["ticker"].upper() not in in_groups - {"SU26238RMFS4"}) + cash) / total * 100
+        row = next(l for l in text.splitlines() if l.startswith("| Прочее"))
+        assert row.split("|")[3].strip() == f"{exp:.1f}%" and f"{exp:.1f}" != f"{wrong:.1f}", (row, exp, wrong)
+        assert "гасятся в течение года" in deploy._exit_table([])
+        deploy.current_key_rate = lambda t0: 0.11              # k=2: две таблицы
+        text, _ = deploy.build(store, "acc1", 100000.0, tmp / "targets.yaml")
+        assert "Если предыдущие шаги уже выполнены — шаг 2: продать 1/2 остатка" in text
+        assert "Если ни один шаг ещё не выполнялся — всего к продаже 2/3" in text and "Если шаг 2 уже выполнен — ничего не делать" in text
         deploy.current_key_rate = lambda t0: None
         text, _ = deploy.build(store, "acc1", 100000.0, tmp / "targets.yaml")
         assert "неизвестна" in text
     finally:
         common.today = saved_today; deploy.current_key_rate = saved_rate
+        deploy.today, model.today = saved_dtoday, saved_mtoday
         if old is None: os.environ.pop("TINVEST_HOME", None)
         else: os.environ["TINVEST_HOME"] = old
         shutil.rmtree(tmp, ignore_errors=True)
