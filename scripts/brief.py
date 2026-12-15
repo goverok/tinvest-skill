@@ -17,9 +17,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from common import data_dir, fmt_money, home, load_env, read_json, reports_dir, today, write_json  # noqa: E402
+from common import data_dir, fmt_money, home, load_env, read_json, reports_dir, today, warn, write_json  # noqa: E402
+import rate_alerts  # noqa: E402
 
-DEFAULT_ALERTS = {"offer_days": 30, "payouts_days": 7, "move_pct": 7, "portfolio_move_pct": 2, "cash_min": 0}
+DEFAULT_ALERTS = {"offer_days": 30, "payouts_days": 7, "move_pct": 7, "portfolio_move_pct": 2, "cash_min": 0,
+                  "key_rate_below": [], "key_rate_hikes": 0}
 
 
 def load_alerts() -> dict:
@@ -37,6 +39,19 @@ def load_alerts() -> dict:
 def refresh(sandbox: bool) -> bool:
     cmd = [sys.executable, str(HERE / "fetch.py"), "--no-benchmarks"] + (["--sandbox"] if sandbox else [])
     return subprocess.call(cmd, stdout=subprocess.DEVNULL) == 0
+
+
+def income_lines(store, acc_ids) -> list:
+    """Строка дохода за 12 мес по каждому счёту (первый бриф месяца); ошибка — строка пропускается."""
+    import income
+    out = []
+    try:
+        indices = income.load_indices()
+        for acc_id in acc_ids:
+            out.append(income.brief_line(income.build(store, acc_id, indices)[1]))
+    except Exception as e:  # noqa: BLE001
+        warn(f"строка дохода пропущена: {e}")
+    return out
 
 
 def build(sandbox: bool, cfg: dict):
@@ -102,6 +117,10 @@ def build(sandbox: bool, cfg: dict):
             lines.append(f"Выплат в ближайшие {cfg['payouts_days']} дн. нет.")
         if float(cfg["cash_min"]) and cash < float(cfg["cash_min"]):
             alerts.append(f"свободных рублей {fmt_money(cash)} — ниже порога {fmt_money(float(cfg['cash_min']))}")
+
+    if t0.day <= 3 and not any(f.stem.split("_")[-1] < t0.isoformat() for f in hdir.glob(f"*_{t0:%Y-%m}-*.json")):
+        lines += income_lines(store, list(snapshot_all))
+    alerts += rate_alerts.run(cfg, hdir, t0)
 
     write_json(hdir / f"{'_'.join(snapshot_all)}_{t0.isoformat()}.json", snapshot_all)
     for acc_id, snap in snapshot_all.items():

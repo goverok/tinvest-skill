@@ -1583,6 +1583,63 @@ def test_deploy_bet():
     print("deploy bet ok")
 
 
+def test_rate_alerts():
+    import rate_alerts as ra
+    th = [0.12, 0.11, 0.10]
+    # первый запуск при 14%: ничего не сработало, состояние инициализировано
+    a, st = ra.check([("2026-10-23", 0.14)], th, 2, {})
+    assert a == [] and st["initialized"] and st["fired"] == []
+    # первый запуск при 11.5%: порог 12 помечен без алерта
+    a, st2 = ra.check([("2026-10-23", 0.115)], th, 2, {})
+    assert a == [] and st2["fired"] == [0.12]
+    # снижение до 12.00 ровно -> шаг 1
+    a, st = ra.check([("2026-10-23", 0.14), ("2026-12-22", 0.12)], th, 2, st)
+    assert len(a) == 1 and "1/3" in a[0] and "12%" in a[0] and st["fired"] == [0.12], a
+    a, st = ra.check([("2026-12-22", 0.12)], th, 2, st)                      # повторно — тихо
+    assert a == []
+    a, st = ra.check([("2026-12-22", 0.12), ("2027-02-15", 0.095)], th, 2, st)  # два порога одним шагом
+    assert len(a) == 2 and "1/2" in a[0] and "остаток" in a[1] and sorted(st["fired"]) == [0.10, 0.11, 0.12], a
+    # два повышения подряд
+    a, st = ra.check([("2027-03-01", 0.10), ("2027-04-01", 0.11), ("2027-05-01", 0.12)], th, 2, st)
+    assert any("повышена 2 раза подряд" in x for x in a) and st["hike_alerted_at"] == "2027-05-01"
+    a, st = ra.check([("2027-03-01", 0.10), ("2027-04-01", 0.11), ("2027-05-01", 0.12)], th, 2, st)
+    assert not any("повышена" in x for x in a)                                # тот же ряд — тихо
+    a, _ = ra.check([("2027-03-01", 0.10), ("2027-04-01", 0.11), ("2027-04-20", 0.11), ("2027-05-01", 0.12)], th, 2, {"fired": th, "initialized": True})
+    assert any("повышена" in x for x in a)                                    # удержание (та же ставка) не сбрасывает счёт повышений
+    # ряд ЦБ ежедневный: на следующий день при той же ставке алерт о повышениях не повторяется
+    a, _ = ra.check([("2027-03-01", 0.10), ("2027-04-01", 0.11), ("2027-05-01", 0.12), ("2027-05-02", 0.12)], th, 2, st)
+    assert not any("повышена" in x for x in a), a
+    assert ra.check([], th, 2, {}) == ([], {})
+    # run: сеть недоступна -> [] и файл состояния не создан
+    import moex_iss as mi, requests
+    tmp = Path(tempfile.mkdtemp(prefix="tinvest-rate-"))
+    saved = mi.fetch_key_rate
+    mi.fetch_key_rate = lambda a, b: (_ for _ in ()).throw(requests.ConnectionError("нет сети"))
+    try:
+        assert ra.run({"key_rate_below": th, "key_rate_hikes": 2}, tmp, date(2026, 10, 23)) == []
+        assert not (tmp / "key_rate_state.json").exists()
+        mi.fetch_key_rate = lambda a, b: [("2026-10-23", 0.14)]
+        assert ra.run({"key_rate_below": th, "key_rate_hikes": 2}, tmp, date(2026, 10, 23)) == []
+        assert (tmp / "key_rate_state.json").exists()
+        assert ra.run({"key_rate_below": [], "key_rate_hikes": 0}, tmp, date(2026, 10, 23)) == []
+    finally:
+        mi.fetch_key_rate = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("rate alerts ok")
+
+
+
+def test_forecast():
+    import forecast as fc
+    assert abs(fc.project(1000, 100, 0.0, 2, 50) - (1000 + 2400 + 100)) < 1e-6
+    assert abs(fc.project(1000, 0, 0.10, 10) - 1000 * 1.1 ** 10) < 1e-6
+    m = 1.12 ** (1 / 12) - 1                                                   # взносы — формула аннуитета
+    assert abs(fc.project(0, 100, 0.12, 1) - 100 * (1.12 - 1) / m) < 1e-6
+    assert abs(fc.project(0, 0, 0.10, 2, 100) - 210) < 1e-6                    # вычет в конце года
+    assert abs(fc.real_value(121, 0.10, 2) - 100) < 1e-9
+    print("forecast ok")
+
+
 if __name__ == "__main__":
     test_xirr()
     test_ytm_duration()
@@ -1604,4 +1661,6 @@ if __name__ == "__main__":
     test_bond_advisor()
     test_income()
     test_deploy_bet()
+    test_rate_alerts()
+    test_forecast()
     print("ALL OK")

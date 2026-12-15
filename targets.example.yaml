@@ -26,3 +26,15 @@ groups:
     weight: 5
     items:
       - {ticker: LQDT, weight: 100}
+
+# Необязательно. Временная ставка на длинные ОФЗ: не докупается, deploy печатает шаг выхода по ключевой ставке (12/11/10%).
+#  - name: Ставка на ОФЗ
+#    role: bet
+#    weight: 0
+#    items:
+#      - {ticker: SU26238RMFS4, weight: 0}
+
+# Необязательно. План продаж: deploy напоминает, сам ничего не продаёт. share — доля от остатка на момент продажи.
+# sell_plan:
+#   - {ticker: GAZP, month: "2027-01", share: 0.5}
+#   - {ticker: GAZP, month: "2027-02"}

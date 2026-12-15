@@ -52,6 +52,7 @@ report.py events [--days 60]    оферты, погашения, купоны, 
 report.py tax                   FIFO-лоты, ЛДВ, убытки под сальдирование, оценка НДФЛ
 report.py deploy 400000         план покупок в лотах под targets.yaml, без продаж
 report.py all                   audit + tax по всем счетам
+forecast.py --start 1000000 --monthly 30000   сценарии капитала при постоянной доходности (не прогноз)
 fetch.py [--sandbox] [--targets ~/.tinvest/targets.yaml]   выгрузка данных
 research.py fetch|train|holdout <финалисты>|all   исследование стратегий (см. SKILL.md)
 bond_research.py fetch|train|holdout|advise|all   облигационная часть: правило дюрации и советник (см. SKILL.md)
